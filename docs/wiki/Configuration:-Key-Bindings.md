@@ -81,6 +81,36 @@ binds {
 
 This is mostly useful for the scroll bindings.
 
+### Binding Modes
+
+You can define temporary binding modes with `binds-mode "name" {}` and switch into them with `enter-bind-mode`.
+While a mode is active, the regular `binds {}` section is not used; only binds from the active mode apply, plus hardcoded emergency/system shortcuts such as VT switching.
+Use `exit-bind-mode` to return to the regular binds.
+
+For example, a simple resize mode:
+
+```kdl
+binds {
+    Mod+R repeat=false { enter-bind-mode "resize"; }
+}
+
+binds-mode "resize" {
+    H { set-column-width "-10%"; }
+    L { set-column-width "+10%"; }
+    J { set-window-height "+10%"; }
+    K { set-window-height "-10%"; }
+
+    Escape repeat=false { exit-bind-mode; }
+    Return repeat=false { exit-bind-mode; }
+}
+```
+
+`binds-mode` sections have the same key syntax and bind properties as `binds`.
+If multiple included config files define the same key in the same mode, later definitions override earlier ones, just like in the regular `binds` section.
+The same key may be used independently in different modes.
+
+You can query the current mode with `niri msg bind-mode --json`, or watch for `BindModeChanged` from `niri msg --json event-stream` to show the active mode in bars and shell integrations.
+
 ### Scroll Bindings
 
 You can bind mouse wheel scroll ticks using the following syntax.

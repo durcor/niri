@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use bitflags::bitflags;
 use knuffel::errors::DecodeError;
+use knuffel::Decode as _;
 use miette::miette;
 use niri_ipc::{
     ColumnDisplay, LayoutSwitchTarget, PositionChange, SizeChange, WorkspaceReferenceArg,
@@ -18,6 +19,15 @@ use crate::utils::{expect_only_children, MergeWith};
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Binds(pub Vec<Bind>);
+
+#[derive(Debug, Default, PartialEq)]
+pub struct BindModes(pub HashMap<String, Binds>);
+
+#[derive(Debug, PartialEq)]
+pub struct BindMode {
+    pub name: String,
+    pub binds: Binds,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Bind {
@@ -327,6 +337,8 @@ pub enum Action {
     SetColumnWidth(#[knuffel(argument, str)] SizeChange),
     ExpandColumnToAvailableWidth,
     SwitchLayout(#[knuffel(argument, str)] LayoutSwitchTarget),
+    EnterBindMode(#[knuffel(argument)] String),
+    ExitBindMode,
     ShowHotkeyOverlay,
     MoveWorkspaceToMonitorLeft,
     MoveWorkspaceToMonitorRight,
@@ -630,6 +642,8 @@ impl From<niri_ipc::Action> for Action {
             niri_ipc::Action::SetColumnWidth { change } => Self::SetColumnWidth(change),
             niri_ipc::Action::ExpandColumnToAvailableWidth {} => Self::ExpandColumnToAvailableWidth,
             niri_ipc::Action::SwitchLayout { layout } => Self::SwitchLayout(layout),
+            niri_ipc::Action::EnterBindMode { name } => Self::EnterBindMode(name),
+            niri_ipc::Action::ExitBindMode {} => Self::ExitBindMode,
             niri_ipc::Action::ShowHotkeyOverlay {} => Self::ShowHotkeyOverlay,
             niri_ipc::Action::MoveWorkspaceToMonitorLeft {} => Self::MoveWorkspaceToMonitorLeft,
             niri_ipc::Action::MoveWorkspaceToMonitorRight {} => Self::MoveWorkspaceToMonitorRight,
@@ -772,44 +786,101 @@ where
         ctx: &mut knuffel::decode::Context<S>,
     ) -> Result<Self, DecodeError<S>> {
         expect_only_children(node, ctx);
+        Ok(Self(decode_bind_children(node, ctx)))
+    }
+}
 
-        let mut seen_keys: HashMap<Key, &knuffel::ast::SpannedNode<S>> = HashMap::new();
-
-        let mut binds = Vec::new();
-
-        for child in node.children() {
-            match Bind::decode_node(child, ctx) {
-                Err(e) => {
-                    ctx.emit_error(e);
-                }
-                Ok(bind) => {
-                    match seen_keys.entry(bind.key) {
-                        Entry::Occupied(entry) => {
-                            // Even though it's technically incorrect, we use
-                            // `DecodeError::Missing` here because it labels the bind with
-                            // "node starts here", which is the least bad option
-                            ctx.emit_error(DecodeError::missing(
-                                entry.get(),
-                                "keybind first defined here",
-                            ));
-
-                            ctx.emit_error(DecodeError::unexpected(
-                                &child.node_name,
-                                "keybind",
-                                "duplicate keybind later defined here",
-                            ));
-                        }
-                        Entry::Vacant(entry) => {
-                            entry.insert(child);
-                            binds.push(bind);
-                        }
-                    }
-                }
-            }
+impl<S> knuffel::Decode<S> for BindMode
+where
+    S: knuffel::traits::ErrorSpan,
+{
+    fn decode_node(
+        node: &knuffel::ast::SpannedNode<S>,
+        ctx: &mut knuffel::decode::Context<S>,
+    ) -> Result<Self, DecodeError<S>> {
+        if let Some(type_name) = &node.type_name {
+            ctx.emit_error(DecodeError::unexpected(
+                type_name,
+                "type name",
+                "no type name expected for this node",
+            ));
         }
 
-        Ok(Self(binds))
+        let mut args = node.arguments.iter();
+        let name = if let Some(name) = args.next() {
+            knuffel::traits::DecodeScalar::decode(name, ctx)?
+        } else {
+            ctx.emit_error(DecodeError::missing(
+                node,
+                "additional argument for bind mode name is required",
+            ));
+            String::new()
+        };
+
+        for arg in args {
+            ctx.emit_error(DecodeError::unexpected(
+                &arg.literal,
+                "argument",
+                "unexpected argument",
+            ));
+        }
+
+        for (name, _) in &node.properties {
+            ctx.emit_error(DecodeError::unexpected(
+                name,
+                "property",
+                "unexpected property",
+            ));
+        }
+
+        Ok(Self {
+            name,
+            binds: Binds(decode_bind_children(node, ctx)),
+        })
     }
+}
+
+fn decode_bind_children<'a, S>(
+    node: &'a knuffel::ast::SpannedNode<S>,
+    ctx: &mut knuffel::decode::Context<S>,
+) -> Vec<Bind>
+where
+    S: knuffel::traits::ErrorSpan,
+{
+    let mut seen_keys: HashMap<Key, &knuffel::ast::SpannedNode<S>> = HashMap::new();
+
+    let mut binds = Vec::new();
+
+    for child in node.children() {
+        match Bind::decode_node(child, ctx) {
+            Err(e) => {
+                ctx.emit_error(e);
+            }
+            Ok(bind) => match seen_keys.entry(bind.key) {
+                Entry::Occupied(entry) => {
+                    // Even though it's technically incorrect, we use
+                    // `DecodeError::Missing` here because it labels the bind with
+                    // "node starts here", which is the least bad option
+                    ctx.emit_error(DecodeError::missing(
+                        entry.get(),
+                        "keybind first defined here",
+                    ));
+
+                    ctx.emit_error(DecodeError::unexpected(
+                        &child.node_name,
+                        "keybind",
+                        "duplicate keybind later defined here",
+                    ));
+                }
+                Entry::Vacant(entry) => {
+                    entry.insert(child);
+                    binds.push(bind);
+                }
+            },
+        }
+    }
+
+    binds
 }
 
 impl<S> knuffel::Decode<S> for Bind

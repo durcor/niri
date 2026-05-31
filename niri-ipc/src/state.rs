@@ -41,6 +41,9 @@ pub struct EventStreamState {
     /// State of the keyboard layouts.
     pub keyboard_layouts: KeyboardLayoutsState,
 
+    /// State of the current key binding mode.
+    pub bind_mode: BindModeState,
+
     /// State of the overview.
     pub overview: OverviewState,
 
@@ -72,6 +75,13 @@ pub struct KeyboardLayoutsState {
     pub keyboard_layouts: Option<KeyboardLayouts>,
 }
 
+/// The key binding mode state communicated over the event stream.
+#[derive(Debug, Default)]
+pub struct BindModeState {
+    /// Name of the active key binding mode, or `None` for the default mode.
+    pub name: Option<String>,
+}
+
 /// The overview state communicated over the event stream.
 #[derive(Debug, Default)]
 pub struct OverviewState {
@@ -99,6 +109,7 @@ impl EventStreamStatePart for EventStreamState {
         events.extend(self.workspaces.replicate());
         events.extend(self.windows.replicate());
         events.extend(self.keyboard_layouts.replicate());
+        events.extend(self.bind_mode.replicate());
         events.extend(self.overview.replicate());
         events.extend(self.config.replicate());
         events.extend(self.casts.replicate());
@@ -109,6 +120,7 @@ impl EventStreamStatePart for EventStreamState {
         let event = self.workspaces.apply(event)?;
         let event = self.windows.apply(event)?;
         let event = self.keyboard_layouts.apply(event)?;
+        let event = self.bind_mode.apply(event)?;
         let event = self.overview.apply(event)?;
         let event = self.config.apply(event)?;
         let event = self.casts.apply(event)?;
@@ -255,6 +267,24 @@ impl EventStreamStatePart for KeyboardLayoutsState {
                 let kb = self.keyboard_layouts.as_mut();
                 let kb = kb.expect("keyboard layouts must be set before a layout can be switched");
                 kb.current_idx = idx;
+            }
+            event => return Some(event),
+        }
+        None
+    }
+}
+
+impl EventStreamStatePart for BindModeState {
+    fn replicate(&self) -> Vec<Event> {
+        vec![Event::BindModeChanged {
+            name: self.name.clone(),
+        }]
+    }
+
+    fn apply(&mut self, event: Event) -> Option<Event> {
+        match event {
+            Event::BindModeChanged { name } => {
+                self.name = name;
             }
             event => return Some(event),
         }

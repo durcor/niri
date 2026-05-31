@@ -327,7 +327,8 @@ pub struct Niri {
     pub suppressed_keys: HashSet<Keycode>,
     /// Button codes of the mouse buttons to suppress.
     pub suppressed_buttons: HashSet<u32>,
-    pub bind_cooldown_timers: HashMap<Key, RegistrationToken>,
+    pub active_bind_mode: Option<String>,
+    pub bind_cooldown_timers: HashMap<BindCooldownKey, RegistrationToken>,
     pub bind_repeat_timer: Option<RegistrationToken>,
     pub keyboard_focus: KeyboardFocus,
     pub layer_shell_on_demand_focus: Option<LayerSurface>,
@@ -1483,6 +1484,7 @@ impl State {
         let mut cursor_inactivity_timeout_changed = false;
         let mut recent_windows_changed = false;
         let mut xwls_changed = false;
+        let mut bind_mode_changed = false;
         let mut old_config = self.niri.config.borrow_mut();
 
         // Reload the cursor.
@@ -1534,17 +1536,37 @@ impl State {
         }
 
         let binds_changed = config.binds != old_config.binds;
+        let bind_modes_changed = config.bind_modes != old_config.bind_modes;
+        if self
+            .niri
+            .active_bind_mode
+            .as_ref()
+            .is_some_and(|name| !config.bind_modes.0.contains_key(name))
+        {
+            self.niri.active_bind_mode = None;
+            if let Some(token) = self.niri.bind_repeat_timer.take() {
+                self.niri.event_loop.remove(token);
+            }
+            bind_mode_changed = true;
+        }
+
         let new_mod_key = self.backend.mod_key(&config);
-        if new_mod_key != self.backend.mod_key(&old_config) || binds_changed {
+        if new_mod_key != self.backend.mod_key(&old_config) || binds_changed || bind_modes_changed {
             self.niri
                 .hotkey_overlay
                 .on_hotkey_config_updated(new_mod_key);
-            self.niri.mods_with_mouse_binds = mods_with_mouse_binds(new_mod_key, &config.binds);
-            self.niri.mods_with_wheel_binds = mods_with_wheel_binds(new_mod_key, &config.binds);
+            let binds = self
+                .niri
+                .active_bind_mode
+                .as_deref()
+                .and_then(|name| config.bind_modes.0.get(name))
+                .unwrap_or(&config.binds);
+            self.niri.mods_with_mouse_binds = mods_with_mouse_binds(new_mod_key, binds);
+            self.niri.mods_with_wheel_binds = mods_with_wheel_binds(new_mod_key, binds);
             self.niri.mods_with_tablet_stylus_binds =
-                mods_with_tablet_stylus_binds(new_mod_key, &config.binds);
+                mods_with_tablet_stylus_binds(new_mod_key, binds);
             self.niri.mods_with_finger_scroll_binds =
-                mods_with_finger_scroll_binds(new_mod_key, &config.binds);
+                mods_with_finger_scroll_binds(new_mod_key, binds);
         }
 
         if config.window_rules != old_config.window_rules {
@@ -1623,6 +1645,10 @@ impl State {
 
         // Release the borrow.
         drop(old_config);
+
+        if bind_mode_changed {
+            self.ipc_bind_mode_changed();
+        }
 
         // Now with a &mut self we can reload the xkb config.
         if let Some(mut xkb) = reload_xkb {
@@ -2233,6 +2259,12 @@ impl State {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct BindCooldownKey {
+    pub mode: Option<String>,
+    pub key: Key,
+}
+
 impl Niri {
     pub fn new(
         config: Rc<RefCell<Config>>,
@@ -2564,6 +2596,7 @@ impl Niri {
             popup_grab: None,
             suppressed_keys: HashSet::new(),
             suppressed_buttons: HashSet::new(),
+            active_bind_mode: None,
             bind_cooldown_timers: HashMap::new(),
             bind_repeat_timer: Option::default(),
             presentation_state,

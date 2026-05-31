@@ -48,7 +48,7 @@ use self::spatial_movement_grab::SpatialMovementGrab;
 use crate::dbus::freedesktop_a11y::KbMonBlock;
 use crate::layout::scrolling::ScrollDirection;
 use crate::layout::{ActivateWindow, LayoutElement as _};
-use crate::niri::{CastTarget, PointerVisibility, State};
+use crate::niri::{BindCooldownKey, CastTarget, PointerVisibility, State};
 use crate::ui::mru::{WindowMru, WindowMruUi};
 use crate::ui::screenshot_ui::ScreenshotUi;
 use crate::utils::spawning::{spawn, spawn_sh};
@@ -535,9 +535,14 @@ impl State {
                 }
 
                 let res = {
+                    let active_bind_mode = this.niri.active_bind_mode.clone();
                     let config = this.niri.config.borrow();
-                    let bindings =
-                        make_binds_iter(&config, &mut this.niri.window_mru_ui, modifiers);
+                    let bindings = make_binds_iter(
+                        &config,
+                        &mut this.niri.window_mru_ui,
+                        modifiers,
+                        active_bind_mode.as_deref(),
+                    );
 
                     should_intercept_key(
                         &mut this.niri.suppressed_keys,
@@ -618,6 +623,29 @@ impl State {
         self.niri.bind_repeat_timer = Some(token);
     }
 
+    fn update_bind_mod_caches(&mut self) {
+        let (mouse, wheel, finger) = {
+            let config = self.niri.config.borrow();
+            let mod_key = self.backend.mod_key(&config);
+            let binds = active_binds(&config, self.niri.active_bind_mode.as_deref());
+            (
+                mods_with_mouse_binds(mod_key, binds),
+                mods_with_wheel_binds(mod_key, binds),
+                mods_with_finger_scroll_binds(mod_key, binds),
+            )
+        };
+
+        self.niri.mods_with_mouse_binds = mouse;
+        self.niri.mods_with_wheel_binds = wheel;
+        self.niri.mods_with_finger_scroll_binds = finger;
+    }
+
+    fn stop_bind_repeat(&mut self) {
+        if let Some(token) = self.niri.bind_repeat_timer.take() {
+            self.niri.event_loop.remove(token);
+        }
+    }
+
     fn hide_cursor_if_needed(&mut self) {
         // If the pointer is already invisible, don't reset it back to Hidden causing one frame
         // of hover.
@@ -651,7 +679,12 @@ impl State {
             return;
         }
 
-        match self.niri.bind_cooldown_timers.entry(bind.key) {
+        let cooldown_key = BindCooldownKey {
+            mode: self.niri.active_bind_mode.clone(),
+            key: bind.key,
+        };
+
+        match self.niri.bind_cooldown_timers.entry(cooldown_key.clone()) {
             // The bind is on cooldown.
             Entry::Occupied(_) => (),
             Entry::Vacant(entry) => {
@@ -660,7 +693,12 @@ impl State {
                     .niri
                     .event_loop
                     .insert_source(timer, move |_, _, state| {
-                        if state.niri.bind_cooldown_timers.remove(&bind.key).is_none() {
+                        if state
+                            .niri
+                            .bind_cooldown_timers
+                            .remove(&cooldown_key)
+                            .is_none()
+                        {
                             error!("bind cooldown timer entry disappeared");
                         }
                         TimeoutAction::Drop
@@ -914,6 +952,24 @@ impl State {
                         }
                     }
                 });
+            }
+            Action::EnterBindMode(name) => {
+                let exists = self.niri.config.borrow().bind_modes.0.contains_key(&name);
+                if exists {
+                    self.stop_bind_repeat();
+                    self.niri.active_bind_mode = Some(name);
+                    self.update_bind_mod_caches();
+                    self.ipc_bind_mode_changed();
+                } else {
+                    warn!("requested bind mode doesn't exist: {name}");
+                }
+            }
+            Action::ExitBindMode => {
+                if self.niri.active_bind_mode.take().is_some() {
+                    self.stop_bind_repeat();
+                    self.update_bind_mod_caches();
+                    self.ipc_bind_mode_changed();
+                }
             }
             Action::MoveColumnLeft => {
                 if self.niri.screenshot_ui.is_open() {
@@ -2802,9 +2858,14 @@ impl State {
                     _ => None,
                 }
                 .and_then(|trigger| {
+                    let active_bind_mode = self.niri.active_bind_mode.clone();
                     let config = self.niri.config.borrow();
-                    let bindings =
-                        make_binds_iter(&config, &mut self.niri.window_mru_ui, modifiers);
+                    let bindings = make_binds_iter(
+                        &config,
+                        &mut self.niri.window_mru_ui,
+                        modifiers,
+                        active_bind_mode.as_deref(),
+                    );
                     find_configured_bind(bindings, mod_key, trigger, mods)
                 })
                 .filter(|bind| {
@@ -3154,9 +3215,14 @@ impl State {
                             });
                             (bind_left, bind_right)
                         } else {
+                            let active_bind_mode = self.niri.active_bind_mode.clone();
                             let config = self.niri.config.borrow();
-                            let bindings =
-                                make_binds_iter(&config, &mut self.niri.window_mru_ui, modifiers);
+                            let bindings = make_binds_iter(
+                                &config,
+                                &mut self.niri.window_mru_ui,
+                                modifiers,
+                                active_bind_mode.as_deref(),
+                            );
                             let bind_left = find_configured_bind(
                                 bindings.clone(),
                                 mod_key,
@@ -3249,9 +3315,14 @@ impl State {
                         });
                         (bind_up, bind_down)
                     } else {
+                        let active_bind_mode = self.niri.active_bind_mode.clone();
                         let config = self.niri.config.borrow();
-                        let bindings =
-                            make_binds_iter(&config, &mut self.niri.window_mru_ui, modifiers);
+                        let bindings = make_binds_iter(
+                            &config,
+                            &mut self.niri.window_mru_ui,
+                            modifiers,
+                            active_bind_mode.as_deref(),
+                        );
                         let bind_up = find_configured_bind(
                             bindings.clone(),
                             mod_key,
@@ -3402,9 +3473,14 @@ impl State {
                     .horizontal_finger_scroll_tracker
                     .accumulate(horizontal);
                 if ticks != 0 {
+                    let active_bind_mode = self.niri.active_bind_mode.clone();
                     let config = self.niri.config.borrow();
-                    let bindings =
-                        make_binds_iter(&config, &mut self.niri.window_mru_ui, modifiers);
+                    let bindings = make_binds_iter(
+                        &config,
+                        &mut self.niri.window_mru_ui,
+                        modifiers,
+                        active_bind_mode.as_deref(),
+                    );
                     let bind_left = find_configured_bind(
                         bindings.clone(),
                         mod_key,
@@ -3440,9 +3516,14 @@ impl State {
                     .vertical_finger_scroll_tracker
                     .accumulate(vertical);
                 if ticks != 0 {
+                    let active_bind_mode = self.niri.active_bind_mode.clone();
                     let config = self.niri.config.borrow();
-                    let bindings =
-                        make_binds_iter(&config, &mut self.niri.window_mru_ui, modifiers);
+                    let bindings = make_binds_iter(
+                        &config,
+                        &mut self.niri.window_mru_ui,
+                        modifiers,
+                        active_bind_mode.as_deref(),
+                    );
                     let bind_up = find_configured_bind(
                         bindings.clone(),
                         mod_key,
@@ -5151,13 +5232,21 @@ fn grab_allows_hot_corner(grab: &(dyn PointerGrab<State> + 'static)) -> bool {
 /// Returns an iterator over bindings.
 ///
 /// Includes dynamically populated bindings like the MRU UI.
+fn active_binds<'a>(config: &'a Config, active_bind_mode: Option<&str>) -> &'a Binds {
+    active_bind_mode
+        .and_then(|name| config.bind_modes.0.get(name))
+        .unwrap_or(&config.binds)
+}
+
 fn make_binds_iter<'a>(
     config: &'a Config,
     mru: &'a mut WindowMruUi,
     mods: Modifiers,
+    active_bind_mode: Option<&str>,
 ) -> impl Iterator<Item = &'a Bind> + Clone {
     // Figure out the binds to use depending on whether the MRU is enabled and/or open.
-    let general_binds = (!mru.is_open()).then_some(config.binds.0.iter());
+    let binds = active_binds(config, active_bind_mode);
+    let general_binds = (!mru.is_open()).then_some(binds.0.iter());
     let general_binds = general_binds.into_iter().flatten();
 
     let mru_binds =
@@ -5177,6 +5266,75 @@ mod tests {
 
     use super::*;
     use crate::animation::Clock;
+
+    #[test]
+    fn active_bind_mode_selects_mode_binds() {
+        let mut config = Config::default();
+        config.binds = Binds(vec![Bind {
+            key: Key {
+                trigger: Trigger::Keysym(Keysym::t),
+                modifiers: Modifiers::empty(),
+            },
+            action: Action::Spawn(vec!["alacritty".to_string()]),
+            repeat: true,
+            cooldown: None,
+            allow_when_locked: false,
+            allow_inhibiting: true,
+            hotkey_overlay_title: None,
+        }]);
+        config.bind_modes.0.insert(
+            "resize".to_string(),
+            Binds(vec![Bind {
+                key: Key {
+                    trigger: Trigger::Keysym(Keysym::h),
+                    modifiers: Modifiers::empty(),
+                },
+                action: Action::SetColumnWidth(niri_ipc::SizeChange::AdjustProportion(-0.1)),
+                repeat: true,
+                cooldown: None,
+                allow_when_locked: false,
+                allow_inhibiting: true,
+                hotkey_overlay_title: None,
+            }]),
+        );
+
+        let mods = ModifiersState::default();
+        let default_bind = find_configured_bind(
+            active_binds(&config, None).0.iter(),
+            ModKey::Super,
+            Trigger::Keysym(Keysym::t),
+            mods,
+        );
+        assert!(matches!(
+            default_bind,
+            Some(Bind {
+                action: Action::Spawn(_),
+                ..
+            })
+        ));
+
+        let mode_bind = find_configured_bind(
+            active_binds(&config, Some("resize")).0.iter(),
+            ModKey::Super,
+            Trigger::Keysym(Keysym::h),
+            mods,
+        );
+        assert!(matches!(
+            mode_bind,
+            Some(Bind {
+                action: Action::SetColumnWidth(_),
+                ..
+            })
+        ));
+
+        let default_bind_in_mode = find_configured_bind(
+            active_binds(&config, Some("resize")).0.iter(),
+            ModKey::Super,
+            Trigger::Keysym(Keysym::t),
+            mods,
+        );
+        assert!(default_bind_in_mode.is_none());
+    }
 
     #[test]
     fn bindings_suppress_keys() {

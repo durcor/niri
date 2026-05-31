@@ -115,6 +115,8 @@ pub enum Request {
     EventStream,
     /// Respond with an error (for testing error handling).
     ReturnError,
+    /// Request information about the current key binding mode.
+    BindMode,
     /// Request information about the overview.
     OverviewState,
     /// Request information about screencasts.
@@ -161,6 +163,11 @@ pub enum Response {
     PickedColor(Option<PickedColor>),
     /// Output configuration change result.
     OutputConfigChanged(OutputConfigChanged),
+    /// Information about the current key binding mode.
+    BindMode {
+        /// Name of the active key binding mode, or `None` for the default mode.
+        name: Option<String>,
+    },
     /// Information about the overview.
     OverviewState(Overview),
     /// Information about screencasts.
@@ -771,6 +778,14 @@ pub enum Action {
         #[cfg_attr(feature = "clap", arg())]
         layout: LayoutSwitchTarget,
     },
+    /// Enter a key binding mode.
+    EnterBindMode {
+        /// Name of the binding mode to enter.
+        #[cfg_attr(feature = "clap", arg())]
+        name: String,
+    },
+    /// Exit the current key binding mode.
+    ExitBindMode {},
     /// Show the hotkey overlay.
     ShowHotkeyOverlay {},
     /// Move the focused workspace to the monitor to the left.
@@ -1697,6 +1712,11 @@ pub enum Event {
     KeyboardLayoutSwitched {
         /// Index of the newly active layout.
         idx: u8,
+    },
+    /// The current key binding mode changed.
+    BindModeChanged {
+        /// Name of the active key binding mode, or `None` for the default mode.
+        name: Option<String>,
     },
     /// The overview was opened or closed.
     OverviewOpenedOrClosed {

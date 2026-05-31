@@ -334,6 +334,12 @@ async fn process(ctx: &ClientCtx, request: Request) -> Reply {
             let layout = layout.expect("keyboard layouts should be set at startup");
             Response::KeyboardLayouts(layout)
         }
+        Request::BindMode => {
+            let state = ctx.event_stream_state.borrow();
+            Response::BindMode {
+                name: state.bind_mode.name.clone(),
+            }
+        }
         Request::FocusedWindow => {
             let state = ctx.event_stream_state.borrow();
             let windows = &state.windows.windows;
@@ -786,6 +792,24 @@ impl State {
             state.apply(event.clone());
             server.send_event(event);
         }
+    }
+
+    pub fn ipc_bind_mode_changed(&mut self) {
+        let Some(server) = &self.niri.ipc_server else {
+            return;
+        };
+
+        let mut state = server.event_stream_state.borrow_mut();
+        let state = &mut state.bind_mode;
+        let name = self.niri.active_bind_mode.clone();
+
+        if state.name == name {
+            return;
+        }
+
+        let event = Event::BindModeChanged { name };
+        state.apply(event.clone());
+        server.send_event(event);
     }
 
     pub fn ipc_refresh_overview(&mut self) {

@@ -88,6 +88,7 @@ pub struct Config {
     pub window_rules: Vec<WindowRule>,
     pub layer_rules: Vec<LayerRule>,
     pub binds: Binds,
+    pub bind_modes: BindModes,
     pub switch_events: SwitchBinds,
     pub debug: Debug,
     pub workspaces: Vec<Workspace>,
@@ -165,6 +166,7 @@ where
                     | "window-rule"
                     | "layer-rule"
                     | "workspace"
+                    | "binds-mode"
                     | "include"
             ) && !seen.insert(name)
             {
@@ -228,6 +230,15 @@ where
                     binds.retain(|bind| !part.0.iter().any(|new| new.key == bind.key));
                     // Add all new binds.
                     binds.extend(part.0);
+                }
+                "binds-mode" => {
+                    let part = BindMode::decode_node(node, ctx)?;
+
+                    // Same override semantics as the main binds section, but scoped to this mode.
+                    let mut config = config.borrow_mut();
+                    let binds = &mut config.bind_modes.0.entry(part.name).or_default().0;
+                    binds.retain(|bind| !part.binds.0.iter().any(|new| new.key == bind.key));
+                    binds.extend(part.binds.0);
                 }
                 "environment" => {
                     let part = Environment::decode_node(node, ctx)?;
@@ -646,6 +657,33 @@ mod tests {
         let config = Config::parse_mem("").unwrap();
         assert_eq!(config.input.keyboard.repeat_delay, 600);
         assert_eq!(config.input.keyboard.repeat_rate, 25);
+    }
+
+    #[test]
+    fn parse_bind_modes() {
+        let config = Config::parse_mem(
+            r#"
+            binds {
+                Mod+R { enter-bind-mode "resize"; }
+            }
+
+            binds-mode "resize" {
+                H { set-column-width "-10%"; }
+                Escape { exit-bind-mode; }
+            }
+            "#,
+        )
+        .unwrap();
+
+        assert_eq!(config.binds.0.len(), 1);
+        assert!(matches!(
+            &config.binds.0[0].action,
+            Action::EnterBindMode(name) if name == "resize"
+        ));
+
+        let resize = config.bind_modes.0.get("resize").unwrap();
+        assert_eq!(resize.0.len(), 2);
+        assert!(matches!(resize.0[1].action, Action::ExitBindMode));
     }
 
     #[track_caller]
@@ -2222,6 +2260,9 @@ mod tests {
                         hotkey_overlay_title: None,
                     },
                 ],
+            ),
+            bind_modes: BindModes(
+                {},
             ),
             switch_events: SwitchBinds {
                 lid_open: None,

@@ -71,6 +71,8 @@ pub enum Msg {
     Layers,
     /// Get the configured keyboard layouts.
     KeyboardLayouts,
+    /// Print the current key binding mode.
+    BindMode,
     /// Print information about the focused output.
     FocusedOutput,
     /// Print information about the focused window.

@@ -45,6 +45,7 @@ pub fn handle_msg(mut msg: Msg, json: bool) -> anyhow::Result<()> {
         Msg::Windows => Request::Windows,
         Msg::Layers => Request::Layers,
         Msg::KeyboardLayouts => Request::KeyboardLayouts,
+        Msg::BindMode => Request::BindMode,
         Msg::EventStream => Request::EventStream,
         Msg::RequestError => Request::ReturnError,
         Msg::OverviewState => Request::OverviewState,
@@ -408,6 +409,24 @@ pub fn handle_msg(mut msg: Msg, json: bool) -> anyhow::Result<()> {
                 println!("{is_active}{idx} {name}");
             }
         }
+        Msg::BindMode => {
+            let Response::BindMode { name } = response else {
+                bail!("unexpected response: expected BindMode, got {response:?}");
+            };
+
+            if json {
+                let response = serde_json::to_string(&json!({ "name": name }))
+                    .context("error formatting response")?;
+                println!("{response}");
+                return Ok(());
+            }
+
+            if let Some(name) = name {
+                println!("Current bind mode: {name}");
+            } else {
+                println!("Current bind mode: default");
+            }
+        }
         Msg::EventStream => {
             let Response::Handled = response else {
                 bail!("unexpected response: expected Handled, got {response:?}");
@@ -476,6 +495,13 @@ pub fn handle_msg(mut msg: Msg, json: bool) -> anyhow::Result<()> {
                     }
                     Event::KeyboardLayoutSwitched { idx } => {
                         println!("Keyboard layout switched: {idx}");
+                    }
+                    Event::BindModeChanged { name } => {
+                        if let Some(name) = name {
+                            println!("Bind mode changed: {name}");
+                        } else {
+                            println!("Bind mode changed: default");
+                        }
                     }
                     Event::OverviewOpenedOrClosed { is_open: opened } => {
                         println!("Overview toggled: {opened}");
